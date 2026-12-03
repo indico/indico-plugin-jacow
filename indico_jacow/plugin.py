@@ -5,6 +5,7 @@
 # them and/or modify them under the terms of the MIT License; see
 # the LICENSE file for more details.
 
+import itertools
 import os
 
 from flask import g, session
@@ -185,7 +186,12 @@ class JACOWPlugin(IndicoPlugin):
             affiliations_cls = ContributionAffiliation
         affiliations_ids = g.pop('jacow_affiliations_ids', {})
         for person_link in person_links.data:
-            person_affiliations = affiliations_ids.get(person_link.person.email, [])
+            emails = {person_link.person.email}
+            if person_link.person.user:
+                emails.update(person_link.person.user.all_emails)
+            person_affiliations = list(
+                itertools.chain.from_iterable(affiliations_ids.get(email, []) for email in emails)
+            )
             if not person_affiliations:
                 person_links.errors.append(_('Affiliations are required for everyone'))
                 return False
