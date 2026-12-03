@@ -8,8 +8,9 @@
 import itertools
 import os
 
-from flask import g, session
+from flask import g, request, session
 from flask_pluginengine import render_plugin_template
+from werkzeug.exceptions import Forbidden
 from wtforms.fields import BooleanField
 
 from indico.core import signals
@@ -33,6 +34,7 @@ from indico.modules.events.timetable.views import WPManageTimetable
 from indico.modules.logs.controllers import RHUserLogs, RHUserLogsJSON
 from indico.modules.users import controllers as users_controllers
 from indico.modules.users.views import WPUser
+from indico.util.signals import interceptable_sender
 from indico.web.flask.util import url_for
 from indico.web.forms.base import IndicoForm
 from indico.web.forms.fields import IndicoPasswordField, PrincipalListField
@@ -54,8 +56,18 @@ REPO_MANAGER_RHS = (
     users_controllers.RHAffiliationAPI,
     users_controllers.RHPersonalData,
     users_controllers.RHPersonalDataUpdate,
+    users_controllers.RHUserEmails,
+    users_controllers.RHUserEmailsDelete,
+    users_controllers.RHUserEmailsSetPrimary,
     RHUserLogs,
     RHUserLogsJSON,
+)
+
+REPO_MANAGER_PROTECTED_ADMIN_RHS = (
+    users_controllers.RHPersonalDataUpdate,
+    users_controllers.RHUserEmails,
+    users_controllers.RHUserEmailsDelete,
+    users_controllers.RHUserEmailsSetPrimary,
 )
 
 
@@ -111,6 +123,8 @@ class JACOWPlugin(IndicoPlugin):
         self.connect(signals.menu.items, self._add_top_menu_repo_mgr, sender='top-menu')
         for rh_cls in REPO_MANAGER_RHS:
             self.connect(signals.rh.before_check_access, self._before_check_access_repo_mgr, sender=rh_cls)
+        self.connect(signals.plugin.interceptable_function, self._intercept_user_emails_skip_validation,
+                     sender=interceptable_sender(users_controllers.RHUserEmails._allow_skip_validation))
         self.connect(signals.plugin.schema_pre_load, self._person_link_schema_pre_load, sender=PersonLinkSchema)
         self.connect(signals.plugin.schema_post_dump, self._person_link_schema_post_dump, sender=PersonLinkSchema)
         self.connect(signals.menu.items, self._extend_user_profile_menu, sender='user-profile-sidemenu')
@@ -288,6 +302,7 @@ class JACOWPlugin(IndicoPlugin):
             return
         if not user.can_be_modified(session.user):
             yield SideMenuItem('personal_data', _('Personal data'), url_for('users.user_profile'), 90)
+            yield SideMenuItem('emails', _('Emails'), url_for('users.user_emails'), 70, disabled=user.is_system)
         yield SideMenuItem('logs', _('Logs'), url_for('logs.user'), -100)
 
     def _add_top_menu_repo_mgr(self, sender, **kwargs):
@@ -295,8 +310,20 @@ class JACOWPlugin(IndicoPlugin):
             yield TopMenuItem('admin-jacow-repo', _('JACoW admin'), url_for('users.users_admin'), 65)
 
     def _before_check_access_repo_mgr(self, sender, rh, **kwargs):
-        if session.user and self.settings.acls.contains_user('repo_managers', session.user):
+        if not session.user or not self.settings.acls.contains_user('repo_managers', session.user):
+            return False
+        if sender in REPO_MANAGER_PROTECTED_ADMIN_RHS and rh.user.is_admin and request.method != 'GET':
+            raise Forbidden('Cannot modify Indico admins')
+        return True
+
+    def _intercept_user_emails_skip_validation(self, sender, func, args, ctx, **kwargs):
+        if func(**args.arguments):
             return True
+        rh = args.arguments['self']
+        target = rh.user
+        if target == session.user or target.is_admin:
+            return False
+        return self.settings.acls.contains_user('repo_managers', session.user)
 
     def _extend_user_profile_menu(self, sender, user, **kwargs):
         if self.settings.get('brevo_api_key'):
