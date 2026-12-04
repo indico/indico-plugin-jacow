@@ -310,11 +310,15 @@ class JACOWPlugin(IndicoPlugin):
             yield TopMenuItem('admin-jacow-repo', _('JACoW admin'), url_for('users.users_admin'), 65)
 
     def _before_check_access_repo_mgr(self, sender, rh, **kwargs):
-        if not session.user or not self.settings.acls.contains_user('repo_managers', session.user):
-            return False
-        if sender in REPO_MANAGER_PROTECTED_ADMIN_RHS and rh.user.is_admin and request.method != 'GET':
-            raise Forbidden('Cannot modify Indico admins')
-        return True
+        if session.user and self.settings.acls.contains_user('repo_managers', session.user):
+            if (
+                sender in REPO_MANAGER_PROTECTED_ADMIN_RHS
+                and session.user != rh.user
+                and rh.user.is_admin
+                and request.method != 'GET'
+            ):
+                raise Forbidden('Cannot modify Indico admins')
+            return True
 
     def _intercept_user_emails_skip_validation(self, sender, func, args, ctx, **kwargs):
         if func(**args.arguments):
